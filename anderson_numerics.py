@@ -1,7 +1,4 @@
-"""Monte Carlo computation of eigenfunction correlators and decay rates for the 1D Anderson model."""
-
 import os
-# Single-threaded BLAS (must be set before importing numpy); we parallelize over samples instead.
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
@@ -20,41 +17,36 @@ from numpy.random import default_rng, SeedSequence
 
 OUTDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
-K_SAMPLES = 6000               # Monte-Carlo samples per configuration (Table 1)
-N_LIST = [10, 50, 100, 150, 200, 300, 500, 1000]              # Table 1/2, Fig 2
-FIG_NS = [200, 1000]           # system sizes compared in Table 3 / Fig 3 / Fig 4
-S2_MAIN = [("1/12", 1/12), ("1/4", 1/4)]                       # Table 2 / Fig 2
+K_SAMPLES = 6000
+N_LIST = [10, 50, 100, 150, 200, 300, 500, 1000]
+FIG_NS = [200, 1000]
+S2_MAIN = [("1/12", 1/12), ("1/4", 1/4)]
 S2_SWEEP = [("1/12", 1/12), ("1/10", 1/10), ("1/8", 1/8),
-            ("1/6", 1/6), ("1/4", 1/4)]                        # Table 3 / Fig 4
+            ("1/6", 1/6), ("1/4", 1/4)]
 DISTS = ["Bernoulli", "Uniform"]
 BASE_SEED = 20260718
 N_WORKERS = max(1, min(20, (os.cpu_count() or 2) - 2))
 
 
 def _draw_diag(dist, sigma, size, rng):
-    """One realization of the on-site potential V_omega(-N..N)."""
     if dist == "Bernoulli":
         return rng.choice((-sigma, sigma), size=size)
-    # Uniform on [-sqrt(3) sigma, sqrt(3) sigma]  (variance sigma^2)
     b = math.sqrt(3.0) * sigma
     return rng.uniform(-b, b, size=size)
 
 
 def _block_worker(task):
-    """Sum Q_{omega,N}(k), k = 1..N, over one block of samples."""
     key, dist, sigma, N, block_K, seed = task
     rng = default_rng(seed)
     size = 2 * N + 1
     center = N
     off = np.ones(size - 1, dtype=np.float64)
-    acc = np.zeros(N, dtype=np.float64)          # acc[k-1] = sum_s Q(k)
+    acc = np.zeros(N, dtype=np.float64)
     for _ in range(block_K):
         diag = _draw_diag(dist, sigma, size, rng)
-        # columns of vecs are the orthonormal eigenfunctions psi_j
         _, vecs = eigh_tridiagonal(diag, off, check_finite=False)
         absv = np.abs(vecs)
-        psi0 = absv[center, :]                    # |psi_j(0)|  over eigenfns j
-        # Q(k) = sum_j |psi_j(0)| |psi_j(k)|,  positions k=1..N -> rows N+1..2N
+        psi0 = absv[center, :]
         acc += absv[center + 1:, :] @ psi0
     return key, block_K, acc
 
@@ -67,7 +59,6 @@ def _split_counts(K, n):
 
 
 def build_tasks(configs, seed_seq):
-    """Split each (key, dist, sigma, N, K) config into seeded sample blocks."""
     tasks = []
     for (key, dist, sigma, N, K) in configs:
         counts = _split_counts(K, N_WORKERS)
@@ -78,7 +69,6 @@ def build_tasks(configs, seed_seq):
 
 
 def run_configs(configs, executor, seed_seq):
-    """Run every configuration; return {key: q~_{N,K} array (len N)}."""
     tasks = build_tasks(configs, seed_seq)
     sums, tot = {}, {}
     for key, block_K, acc in executor.map(_block_worker, tasks, chunksize=1):
@@ -91,20 +81,17 @@ def run_configs(configs, executor, seed_seq):
 
 
 def local_decay_rate(q):
-    """gamma_N(k) = -(1/k) log q~(k),  k = 1..N   (input q[k-1] = q~(k))."""
     k = np.arange(1, len(q) + 1)
     return -np.log(q) / k
 
 
 def finite_volume_decay_rate(q):
-    """gamma_N = min_{1<=k<=N} gamma_N(k); returns (gamma_N, k_star)."""
     g = local_decay_rate(q)
     kstar = int(np.argmin(g)) + 1
     return float(g[kstar - 1]), kstar
 
 
 def error_bound(N, K, delta=0.05):
-    """With probability >= 1 - delta,  max_k |q_N(k) - q~_{N,K}(k)| <= this."""
     return np.sqrt(np.log(2.0 * N / delta) / (2.0 * K))
 
 
@@ -113,16 +100,13 @@ def write_csv(path, header, rows):
         w = csv.writer(f)
         w.writerow(header)
         w.writerows(rows)
-    print(f"  wrote {os.path.relpath(path, OUTDIR)}")
 
 
 def main():
     os.makedirs(OUTDIR, exist_ok=True)
     t0 = time.perf_counter()
-    print(f"cores={os.cpu_count()}  workers={N_WORKERS}  K={K_SAMPLES}")
-
     configs = []
-    q = {}   # (dist, s2label, N) -> q~ array
+    q = {}
     seen = set()
 
     def add(dist, s2label, s2val, N):
@@ -132,24 +116,21 @@ def main():
             configs.append((key, dist, math.sqrt(s2val), N, K_SAMPLES))
 
     for dist in DISTS:
-        for s2label, s2val in S2_MAIN:            # Table 2 / Fig 2
+        for s2label, s2val in S2_MAIN:
             for N in N_LIST:
                 add(dist, s2label, s2val, N)
-        for s2label, s2val in S2_SWEEP:           # Table 3 / Fig 3 / Fig 4
+        for s2label, s2val in S2_SWEEP:
             for N in FIG_NS:
                 add(dist, s2label, s2val, N)
 
     ss_main = SeedSequence(BASE_SEED)
 
     with ProcessPoolExecutor(max_workers=N_WORKERS) as ex:
-        print(f"solving {len(configs)} configurations ...")
         q = run_configs(configs, ex, ss_main)
-        print(f"  correlators done  ({time.perf_counter()-t0:.1f}s)")
 
     gamma = {key: finite_volume_decay_rate(arr)[0] for key, arr in q.items()}
     kstar = {key: finite_volume_decay_rate(arr)[1] for key, arr in q.items()}
 
-    # Table 1
     print("\n=== Table 1: sample sizes and errors ===")
     t1_rows = []
     for N in N_LIST:
@@ -159,7 +140,6 @@ def main():
     write_csv(os.path.join(OUTDIR, "table1_sample_sizes.csv"),
               ["N", "K", "sqrt(log N / K)"], t1_rows)
 
-    # Table 2
     print("\n=== Table 2: finite-volume decay rate gamma_N ===")
     t2_rows = []
     for s2label, _ in S2_MAIN:
@@ -174,7 +154,6 @@ def main():
     write_csv(os.path.join(OUTDIR, "table2_gamma_N.csv"),
               ["mu", "sigma^2"] + [f"N={N}" for N in N_LIST], t2_rows)
 
-    # Table 3
     print("\n=== Table 3: finite-volume decay rate gamma_N vs variance ===")
     t3_rows = []
     for dist in DISTS:
@@ -189,10 +168,9 @@ def main():
     write_csv(os.path.join(OUTDIR, "table3_gamma_vs_variance.csv"),
               ["mu", "N"] + [f"sigma^2={lab}" for lab, _ in S2_SWEEP], t3_rows)
 
-    # Figure 1
     delta = 0.05
     FIG1_N = 200
-    K_grid = np.unique(np.round(np.logspace(1, 4, 200)).astype(int))  # 10..1e4
+    K_grid = np.unique(np.round(np.logspace(1, 4, 200)).astype(int))
     K_table = [10, 50, 100, 500, 1000, 2000, 4000, 6000, 8000, 10000]
     fig, ax = plt.subplots(figsize=(6.8, 5.0))
     f1_rows = []
@@ -217,7 +195,6 @@ def main():
     _pal = ["C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7"]
     ocol = {s: _pal[i % len(_pal)] for i, s in enumerate(_series)}
 
-    # Figure 2
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.6), sharey=True)
     f2_rows = []
     fig2_Ns = [N for N in N_LIST if N <= 200]
@@ -240,7 +217,6 @@ def main():
     write_csv(os.path.join(OUTDIR, "figure2_gamma_vs_N.csv"),
               ["sigma^2", "mu", "N", "gamma_N"], f2_rows)
 
-    # Figure 3
     f3_rows = []
     for dist in DISTS:
         for N in FIG_NS:
@@ -249,7 +225,6 @@ def main():
                 for k, gv in enumerate(gg, start=1):
                     f3_rows.append([N, s2label, dist, k, f"{gv:.6f}"])
 
-    # One figure per N
     for N in FIG_NS:
         fig, axes = plt.subplots(1, 2, figsize=(11, 4.6), sharey=True)
         for ax, (s2label, _) in zip(axes, S2_MAIN):
@@ -268,7 +243,6 @@ def main():
                     dpi=200)
         plt.close(fig)
 
-    # Overlay of N=200 and N=1000
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.6), sharey=True)
     for ax, (s2label, _) in zip(axes, S2_MAIN):
         for dist in DISTS:
@@ -288,7 +262,6 @@ def main():
                 dpi=200)
     plt.close(fig)
 
-    # Zoomed to min(FIG_NS) <= k <= max(FIG_NS)
     klo, khi = min(FIG_NS), max(FIG_NS)
     Nbig = max(FIG_NS)
 
@@ -348,7 +321,6 @@ def main():
     write_csv(os.path.join(OUTDIR, "figure3_local_decay_rate.csv"),
               ["N", "sigma^2", "mu", "k", "gamma_N(k)"], f3_rows)
 
-    # Figure 4
     f4_rows = []
     for dist in DISTS:
         for N in FIG_NS:
@@ -356,7 +328,6 @@ def main():
                 f4_rows.append([N, dist, lab, f"{v:.6f}",
                                 f"{gamma[(dist, lab, N)]:.6f}"])
 
-    # One figure per N
     for N in FIG_NS:
         fig, ax = plt.subplots(figsize=(6.4, 4.8))
         for dist in DISTS:
@@ -373,7 +344,6 @@ def main():
                     dpi=200)
         plt.close(fig)
 
-    # Overlay of N=200 and N=1000
     fig, ax = plt.subplots(figsize=(6.8, 5.0))
     for dist in DISTS:
         for N in FIG_NS:
@@ -393,7 +363,6 @@ def main():
     write_csv(os.path.join(OUTDIR, "figure4_gamma_vs_variance.csv"),
               ["N", "mu", "sigma^2_label", "sigma^2", "gamma_N"], f4_rows)
 
-    # Raw correlators q_N(k)
     corr_rows = []
     for dist in DISTS:
         for N in FIG_NS:
